@@ -132,10 +132,13 @@ public struct Action: Codable, Equatable {
     public var recordedKeys: [RecordedKey]?
     public var customName: String?
     public var customIcon: String?
+    public var appName: String?
+    public var appIcon: String?
 
     public init(
         preset: Preset = .none, shortcut: String = "", target: String? = nil,
-        recordedKeys: [RecordedKey]? = nil, customName: String? = nil, customIcon: String? = nil
+        recordedKeys: [RecordedKey]? = nil, customName: String? = nil, customIcon: String? = nil,
+        appName: String? = nil, appIcon: String? = nil
     ) {
         self.preset = preset
         self.shortcut = shortcut
@@ -143,16 +146,47 @@ public struct Action: Codable, Equatable {
         self.recordedKeys = recordedKeys
         self.customName = customName
         self.customIcon = customIcon
+        self.appName = appName
+        self.appIcon = appIcon
     }
 
     public var wheelLabel: String {
-        let name = customName?.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard preset == .custom, let name, !name.isEmpty else { return preset.label }
-        return name
+        switch preset {
+        case .custom: displayText(customName) ?? preset.label
+        case .openApp: displayText(appName) ?? defaultAppName ?? preset.label
+        default: preset.label
+        }
     }
 
-    private func validateAppearance() throws {
-        for (value, limit) in [(customName, 192), (customIcon, 96)] {
+    public var displayIconOverride: String? {
+        switch preset {
+        case .custom: displayText(customIcon)
+        case .openApp: displayText(appIcon)
+        default: nil
+        }
+    }
+
+    public var applicationURL: URL? {
+        guard preset == .openApp, let path = try? localPath(),
+              (path as NSString).pathExtension.caseInsensitiveCompare("app") == .orderedSame else { return nil }
+        return URL(fileURLWithPath: path, isDirectory: true)
+    }
+
+    private var defaultAppName: String? {
+        guard let url = applicationURL else { return nil }
+        let bundle = Bundle(url: url)
+        return displayText(bundle?.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
+            ?? displayText(bundle?.object(forInfoDictionaryKey: "CFBundleName") as? String)
+            ?? displayText(url.deletingPathExtension().lastPathComponent)
+    }
+
+    private func displayText(_ value: String?) -> String? {
+        guard let text = value?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
+        return text
+    }
+
+    private func validateAppearance(name: String?, icon: String?) throws {
+        for (value, limit) in [(name, 192), (icon, 96)] {
             if let value, value.utf8.count > limit || value.unicodeScalars.contains(where: {
                 $0.properties.generalCategory == .control
             }) {
@@ -166,7 +200,7 @@ public struct Action: Codable, Equatable {
         case .builtIn(let execution):
             return execution
         case .custom:
-            try validateAppearance()
+            try validateAppearance(name: customName, icon: customIcon)
             if let recordedKeys {
                 guard (1...RecordedKey.limit).contains(recordedKeys.count), recordedKeys.allSatisfy(\.isValid) else {
                     throw ValidationError.recordedKeys
@@ -175,11 +209,9 @@ public struct Action: Codable, Equatable {
             }
             return .shortcuts(try Shortcut.parse(shortcut))
         case .application:
-            let path = try localPath()
-            guard (path as NSString).pathExtension.caseInsensitiveCompare("app") == .orderedSame else {
-                throw ValidationError.application
-            }
-            return .openApplication(URL(fileURLWithPath: path, isDirectory: true))
+            try validateAppearance(name: appName, icon: appIcon)
+            guard let applicationURL else { throw ValidationError.application }
+            return .openApplication(applicationURL)
         case .file:
             return .open(URL(fileURLWithPath: try localPath()))
         case .website:

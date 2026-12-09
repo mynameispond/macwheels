@@ -18,7 +18,9 @@ struct ActionPicker: View {
                 picker.isPresented = true
             } label: {
                 HStack(spacing: 6) {
-                    ActionIcon(preset: action.preset, customIcon: action.customIcon)
+                    ActionIcon(
+                        preset: action.preset, iconOverride: action.displayIconOverride, applicationURL: action.applicationURL
+                    )
                         .accessibilityHidden(true)
                     Text(actionLabel)
                     Image(systemName: "chevron.up.chevron.down").accessibilityHidden(true)
@@ -76,6 +78,12 @@ struct ActionPicker: View {
                 } else {
                     Text(action.preset == .openApp ? "Application" : "File")
                 }
+            }
+            if action.preset == .openApp {
+                TextField("Name", text: appearanceText(for: \.appName), prompt: Text("Use app name"))
+                    .accessibilityLabel("\(title) app name")
+                TextField("Icon", text: appearanceText(for: \.appIcon), prompt: Text("Use app icon or enter Emoji / SF Symbol"))
+                    .accessibilityLabel("\(title) app icon")
             }
         default:
             EmptyView()

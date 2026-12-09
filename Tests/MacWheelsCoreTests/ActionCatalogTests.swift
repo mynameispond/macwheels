@@ -68,4 +68,40 @@ struct ActionCatalogTests {
         #expect(action.target == nil)
         #expect(try action.execution() == .missionControl)
     }
+
+    @Test func openAppUsesTheSelectedAppsNameEvenWhenAnOldShortcutNameWasSaved() throws {
+        let data = Data(#"{"preset":"openApp","shortcut":"","target":"/Applications/Example App.app","customName":"Old shortcut","customIcon":"📌"}"#.utf8)
+        let action = try JSONDecoder().decode(Action.self, from: data)
+
+        #expect(action.wheelLabel == "Example App")
+        #expect(action.displayIconOverride == nil)
+        #expect(try action.execution() == .openApplication(URL(fileURLWithPath: "/Applications/Example App.app", isDirectory: true)))
+        #expect(Action(preset: .openApp).wheelLabel == "Open App")
+    }
+
+    @Test func openAppNameAndIconCanBeOverriddenSeparately() throws {
+        let path = "/Applications/Example.app"
+        let named = Action(preset: .openApp, target: path, appName: " เปิดเว็บ ", appIcon: " ")
+        #expect(named.wheelLabel == "เปิดเว็บ")
+        #expect(named.displayIconOverride == nil)
+
+        let withIcon = Action(preset: .openApp, target: path, appName: " ", appIcon: " globe ")
+        #expect(withIcon.wheelLabel == "Example")
+        #expect(withIcon.displayIconOverride == "globe")
+        #expect(try JSONDecoder().decode(Action.self, from: JSONEncoder().encode(withIcon)) == withIcon)
+        #expect(try named.execution() == withIcon.execution())
+    }
+
+    @Test func openAppValidatesAppearanceAndIgnoresItForOtherBuiltInActions() {
+        let path = "/Applications/Example.app"
+        #expect(throws: (any Error).self) {
+            try Action(preset: .openApp, target: path, appName: "Two\nlines").execution()
+        }
+        #expect(throws: (any Error).self) {
+            try Action(preset: .openApp, target: path, appIcon: String(repeating: "a", count: 97)).execution()
+        }
+        let copy = Action(preset: .copy, appName: "Other", appIcon: "📌")
+        #expect(copy.wheelLabel == "Copy")
+        #expect(copy.displayIconOverride == nil)
+    }
 }

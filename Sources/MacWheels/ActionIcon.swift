@@ -4,20 +4,32 @@ import SwiftUI
 
 struct ActionIcon: View {
     let preset: Preset
-    var customIcon: String?
+    var iconOverride: String?
+    var applicationURL: URL?
+    var appIconSize: CGFloat = 16
 
     var body: some View {
-        if preset == .custom {
-            if let icon = customIcon?.trimmingCharacters(in: .whitespacesAndNewlines), !icon.isEmpty {
-                if NSImage(systemSymbolName: icon, accessibilityDescription: nil) != nil {
-                    Image(systemName: icon)
-                } else {
-                    Text(icon).lineLimit(1).minimumScaleFactor(0.7)
-                }
+        if let icon = iconOverride {
+            if NSImage(systemSymbolName: icon, accessibilityDescription: nil) != nil {
+                Image(systemName: icon)
+            } else {
+                Text(icon).lineLimit(1).minimumScaleFactor(0.7)
             }
+        } else if let icon = applicationIcon {
+            Image(nsImage: icon)
+                .resizable()
+                .renderingMode(.original)
+                .scaledToFit()
+                .frame(width: appIconSize, height: appIconSize)
         } else if let symbol = preset.wheelSymbol {
             Image(systemName: symbol)
         }
+    }
+
+    private var applicationIcon: NSImage? {
+        guard let applicationURL, FileManager.default.fileExists(atPath: applicationURL.path) else { return nil }
+        let icon = NSWorkspace.shared.icon(forFile: applicationURL.path)
+        return icon.isValid ? icon : nil
     }
 }
 

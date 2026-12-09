@@ -86,7 +86,10 @@ struct WheelView: View {
 
             VStack(spacing: 5 * scale) {
                 if let action, hasAction {
-                    ActionIcon(preset: action.preset, customIcon: action.customIcon)
+                    ActionIcon(
+                        preset: action.preset, iconOverride: action.displayIconOverride,
+                        applicationURL: action.applicationURL, appIconSize: 20 * scale
+                    )
                         .font(.system(size: 18 * scale, weight: .medium))
                     Text(action.wheelLabel)
                         .font(.system(size: 11 * scale, weight: .semibold))
