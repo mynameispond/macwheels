@@ -7,7 +7,7 @@ import ServiceManagement
 @Observable
 final class AppModel {
     private let monitor = MouseMonitor()
-    private let settingsDirectory: URL
+    private var settingsLocation: SettingsStore.Location
 
     private(set) var settings = Settings()
     private(set) var loadError: String?
@@ -19,9 +19,8 @@ final class AppModel {
     private(set) var paused = false
     private(set) var loginStatus: SMAppService.Status = .notRegistered
 
-    init() {
-        settingsDirectory = URL.applicationSupportDirectory
-            .appending(path: "MacWheels", directoryHint: .isDirectory)
+    init(settingsLocation: SettingsStore.Location) {
+        self.settingsLocation = settingsLocation
         reloadSettings()
     }
 
@@ -38,7 +37,7 @@ final class AppModel {
 
     func reloadSettings() {
         do {
-            settings = try SettingsStore.load(from: settingsDirectory)
+            settings = try settingsLocation.load()
             loadError = nil
         } catch {
             loadError = "MacWheels couldn’t read settings. Side buttons are passed through. Check the MacWheels settings files in Application Support, then reload."
@@ -48,7 +47,7 @@ final class AppModel {
 
     func save(_ draft: Settings) throws {
         guard loadError == nil else { return }
-        try SettingsStore.save(draft, to: settingsDirectory)
+        try settingsLocation.save(draft)
         settings = draft
         refresh()
     }
@@ -125,6 +124,10 @@ final class AppModel {
 
     func cancelWheel() {
         monitor.cancelWheel()
+    }
+
+    func settingsWindowBecameKey() {
+        monitor.cancelKeyboardWheelForWindowInput()
     }
 
     func recoverWheel() {

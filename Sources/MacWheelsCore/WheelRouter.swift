@@ -20,10 +20,12 @@ public struct WheelRouter {
     private struct Session {
         var presentation: Presentation
         var origin: CGPoint
+        var pointer: CGPoint
         let trigger: Trigger
         let heldModifiers: UInt64?
         var hasPresented = false
         var pointerMoved = false
+        var scale: CGFloat = 1
     }
 
     private var session: Session?
@@ -33,21 +35,34 @@ public struct WheelRouter {
     public init() {}
 
     public var presentation: Presentation? { session?.presentation }
-    public var hasKeyboardSession: Bool { session?.heldModifiers != nil }
+    public var needsPresentation: Bool { session?.hasPresented == false }
+    public var hasKeyboardSession: Bool { keyboardActivation != nil }
+    package var keyboardActivation: (key: CGKeyCode, flags: UInt64)? {
+        guard let session, case .keyboard(let key) = session.trigger, let flags = session.heldModifiers else { return nil }
+        return (key, flags)
+    }
     public var isInteracting: Bool { session != nil || !pendingMouseActions.isEmpty }
 
-    public mutating func preparePresentation(recenter: (CGPoint) -> Bool) -> Presentation? {
+    public mutating func preparePresentation(initialScale: CGFloat = 1, recenter: (CGPoint) -> Bool) -> Presentation? {
         guard var session else { return nil }
         if session.hasPresented { return session.presentation }
         session.hasPresented = true
         let center = session.presentation.layout.center
         if recenter(center) {
             session.origin = center
+            session.pointer = center
             session.pointerMoved = false
             session.presentation.selected = nil
         }
         self.session = session
-        return session.presentation
+        updateScale(initialScale)
+        return presentation
+    }
+
+    public mutating func updateScale(_ scale: CGFloat) {
+        guard let session, session.hasPresented, session.scale != scale else { return }
+        self.session?.scale = scale
+        move(to: session.pointer)
     }
 
     public mutating func press(
@@ -83,7 +98,7 @@ public struct WheelRouter {
         if session == nil {
             session = Session(
                 presentation: Presentation(wheelID: wheel.id, layout: layout, actions: wheel.actions, selected: nil),
-                origin: point, trigger: trigger, heldModifiers: heldModifiers
+                origin: point, pointer: point, trigger: trigger, heldModifiers: heldModifiers
             )
         }
         return true
@@ -91,11 +106,12 @@ public struct WheelRouter {
 
     public mutating func move(to point: CGPoint) {
         guard var session else { return }
+        session.pointer = point
         let dx = point.x - session.origin.x
         let dy = point.y - session.origin.y
         session.pointerMoved = session.pointerMoved || dx * dx + dy * dy >= 9
         if session.pointerMoved,
-           let slot = session.presentation.layout.slot(at: point),
+           let slot = session.presentation.layout.slot(at: point, scale: session.scale),
            let action = session.presentation.actions[slot], action.preset != .none {
             session.presentation.selected = slot
         } else {
@@ -129,9 +145,10 @@ public struct WheelRouter {
     }
 
     private mutating func finish(_ trigger: Trigger, at point: CGPoint) -> Action? {
-        guard session?.trigger == trigger else { return nil }
+        guard let session, session.trigger == trigger else { return nil }
+        defer { self.session = nil }
+        guard session.hasPresented else { return nil }
         move(to: point)
-        defer { session = nil }
         guard let presentation, let selected = presentation.selected else { return nil }
         return presentation.actions[selected]
     }
@@ -147,6 +164,10 @@ public struct WheelRouter {
     public mutating func cancel() {
         session = nil
         pendingMouseActions.removeAll()
+    }
+
+    package mutating func cancelKeyboardSession() {
+        if hasKeyboardSession { session = nil }
     }
 
     public mutating func reconcileHeldButtons(_ held: Set<SideButton>) {

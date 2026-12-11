@@ -1,17 +1,24 @@
 import AppKit
+import MacWheelsCore
 import SwiftUI
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate {
+    private let settingsLocation: SettingsStore.Location
     private var model: AppModel?
     private var statusItem: NSStatusItem?
     private var statusRow: NSMenuItem?
     private var pauseRow: NSMenuItem?
     private var settingsWindow: NSWindow?
     private var timer: Timer?
+    private var readiness: LaunchReadiness?
+
+    init(settingsLocation: SettingsStore.Location) {
+        self.settingsLocation = settingsLocation
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        model = AppModel()
+        model = AppModel(settingsLocation: settingsLocation)
         configureMenu()
         NotificationCenter.default.addObserver(
             self, selector: #selector(cancelWheel), name: NSApplication.didChangeScreenParametersNotification, object: nil
@@ -36,6 +43,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             UserDefaults.standard.set(true, forKey: "hasLaunched")
             showSettings()
         }
+        readiness = LaunchReadiness()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -44,12 +52,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        readiness = nil
         timer?.invalidate()
         model?.stop()
     }
 
     func windowWillClose(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        model?.settingsWindowBecameKey()
     }
 
     func menuWillOpen(_ menu: NSMenu) {

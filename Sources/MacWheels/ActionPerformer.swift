@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Carbon.HIToolbox
 import CoreGraphics
 import IOKit.hidsystem
 import MacWheelsCore
@@ -8,7 +9,10 @@ import MacWheelsCore
 enum ActionPerformer {
     static let keyboardEventTag: Int64 = 0x4d57_5748_4b45_5953
 
-    static func run(_ execution: Action.Execution, at location: CGPoint, appPID: pid_t) {
+    static func run(
+        _ execution: Action.Execution, at location: CGPoint, appPID: pid_t,
+        openFailed: @escaping @MainActor (URL, any Error) -> Void
+    ) {
         switch execution {
         case .missionControl: openOverview(arguments: [])
         case .appWindows: openOverview(arguments: ["2"])
@@ -24,10 +28,16 @@ enum ActionPerformer {
                 scrollWheelEvent2Source: nil, units: .line, wheelCount: 2,
                 wheel1: vertical, wheel2: horizontal, wheel3: 0
             )?.post(tap: .cgSessionEventTap)
-        case .open(let url):
-            NSWorkspace.shared.open(url)
-        case .openApplication(let url):
-            NSWorkspace.shared.openApplication(at: url, configuration: .init())
+        case .open(let url), .openApplication(let url):
+            let completion: @Sendable (NSRunningApplication?, (any Error)?) -> Void = { _, error in
+                guard let error else { return }
+                Task { @MainActor in openFailed(url, error) }
+            }
+            if case .openApplication = execution {
+                NSWorkspace.shared.openApplication(at: url, configuration: .init(), completionHandler: completion)
+            } else {
+                NSWorkspace.shared.open(url, configuration: .init(), completionHandler: completion)
+            }
         }
     }
 
@@ -71,29 +81,49 @@ enum ActionPerformer {
 
     private static func postRecordedKeys(_ keys: [RecordedKey]) {
         let source = CGEventSource(stateID: .privateState)
-        for key in keys {
-            let flags = CGEventFlags(rawValue: key.flags)
+        let capsLock = UInt16(kVK_CapsLock)
+        let togglesCapsLock = keys.contains { key in
+            (key.kind == .modifier && key.code == capsLock) ||
+                (key.modifierChanges?.contains { $0.code == capsLock } ?? false)
+        }
+        var capsLockOn = CGEventSource.flagsState(.combinedSessionState).contains(.maskAlphaShift)
+        func replayFlags(_ recorded: UInt64) -> CGEventFlags {
+            let flags = CGEventFlags(rawValue: recorded)
+            guard togglesCapsLock else { return flags }
+            return flags.subtracting(.maskAlphaShift).union(capsLockOn ? .maskAlphaShift : [])
+        }
+
+        func replay(_ key: RecordedKey, changes: [RecordedKey.ChordEvent] = []) {
             switch key.kind {
             case .key:
+                let flags = replayFlags(key.flags)
                 postKey(key.code, source: source, downFlags: flags, upFlags: flags)
             case .modifier:
-                guard let modifier = KeyModifier(key.code) else { continue }
-                let downFlags = modifier.mask.union(CGEventFlags(rawValue: modifier.sidedMask)).union(flags)
+                guard let modifier = KeyModifier(key.code) else { return }
                 if modifier.mask == .maskAlphaShift {
-                    let current = CGEventSource.flagsState(.combinedSessionState)
-                    let capsFlags = current.contains(.maskAlphaShift) ? flags : downFlags
-                    postModifier(key.code, source: source, flags: capsFlags)
+                    capsLockOn.toggle()
+                    postModifier(key.code, source: source, flags: replayFlags(key.flags))
                 } else {
+                    let flags = replayFlags(key.flags)
+                    let downFlags = modifier.mask.union(CGEventFlags(rawValue: modifier.sidedMask)).union(flags)
                     postModifier(key.code, source: source, flags: downFlags)
                     postModifier(key.code, source: source, flags: flags)
                 }
-            case .modifierChord:
-                for change in key.modifierChanges ?? [] {
-                    postModifier(change.code, source: source, flags: CGEventFlags(rawValue: change.flags))
-                }
+            case .modifierChord: break
             case .media:
-                postMediaKey(Int(key.code), modifiers: key.flags)
+                postMediaKey(Int(key.code), modifiers: replayFlags(key.flags).rawValue)
             }
+            for change in changes {
+                if let input = change.recordedInput {
+                    replay(input)
+                    continue
+                }
+                if change.code == capsLock { capsLockOn.toggle() }
+                postModifier(change.code, source: source, flags: replayFlags(change.flags))
+            }
+        }
+        for (key, changes) in zip(keys, RecordedKey.modifierChangesForReplay(keys)) {
+            replay(key, changes: changes)
         }
     }
 

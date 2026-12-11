@@ -8,11 +8,13 @@ import SwiftUI
 final class WheelPanel: NSPanel {
     private let model = WheelPanelModel()
     private let pointer = WheelPointer()
+    private let selectionScaleDidChange: (CGFloat) -> Void
     private var motion: WheelMotion?
     private var displayLink: CADisplayLink?
     private var motionFrame: WheelMotion.Frame = .collapsed
 
-    init() {
+    init(selectionScaleDidChange: @escaping (CGFloat) -> Void) {
+        self.selectionScaleDidChange = selectionScaleDidChange
         super.init(
             contentRect: .zero,
             styleMask: [.borderless, .nonactivatingPanel],
@@ -27,8 +29,8 @@ final class WheelPanel: NSPanel {
         ignoresMouseEvents = true
         isMovable = false
         isReleasedWhenClosed = false
-        level = .statusBar
-        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        level = NSWindow.Level(rawValue: NSWindow.Level.popUpMenu.rawValue + 1)
+        collectionBehavior = [.canJoinAllSpaces, .canJoinAllApplications, .ignoresCycle]
 
         let controller = NSHostingController(rootView: WheelPanelContent(model: model))
         controller.sizingOptions = []
@@ -38,7 +40,7 @@ final class WheelPanel: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 
-    func present(_ presentation: WheelRouter.Presentation) {
+    func present(_ presentation: WheelRouter.Presentation, startsSession: Bool) {
         let wasVisible = isVisible
         if model.presentation?.layout != presentation.layout || !wasVisible {
             guard let primaryTop = NSScreen.screens.first?.frame.maxY else { return }
@@ -48,7 +50,7 @@ final class WheelPanel: NSPanel {
         }
         model.presentation = presentation
 
-        if !wasVisible || motion?.opening == false {
+        if startsSession || !wasVisible || motion?.opening == false {
             beginMotion(opening: true, from: wasVisible ? motionFrame : .collapsed)
         }
         if presentation.selected != nil {
@@ -76,7 +78,7 @@ final class WheelPanel: NSPanel {
         )
         motion = animation
         apply(animation.frame(at: now))
-        if opening && !isVisible {
+        if opening {
             orderFrontRegardless()
         }
         if displayLink == nil {
@@ -89,7 +91,12 @@ final class WheelPanel: NSPanel {
     @objc private func advanceMotion() {
         guard let motion else { return }
         let now = CACurrentMediaTime()
-        apply(motion.frame(at: now))
+        let frame = motion.frame(at: now)
+        apply(frame)
+        if motion.opening {
+            // A new wheel receives its selection scale on its own display tick.
+            selectionScaleDidChange(frame.opacity > 0 ? frame.scale : 0)
+        }
         guard motion.isFinished(at: now) else { return }
         displayLink?.invalidate()
         displayLink = nil

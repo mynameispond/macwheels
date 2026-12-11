@@ -1,3 +1,4 @@
+import Carbon.HIToolbox
 import CoreGraphics
 import Foundation
 import IOKit.hidsystem
@@ -9,12 +10,12 @@ public struct WheelHotkey: Codable, Equatable {
 
         public init(keyCode: CGKeyCode, flags: UInt64) {
             self.keyCode = keyCode
-            modifiers = flags & WheelHotkey.modifierMask.rawValue
+            modifiers = WheelHotkey.normalizedModifiers(flags, for: keyCode)
         }
     }
 
     private static let modifierMask: CGEventFlags = [
-        .maskCommand, .maskAlternate, .maskControl, .maskShift
+        .maskCommand, .maskAlternate, .maskControl, .maskShift, .maskSecondaryFn
     ]
 
     private static let physicalSides: [(CGEventFlags, UInt64)] = [
@@ -31,12 +32,13 @@ public struct WheelHotkey: Codable, Equatable {
     public init?(recording: RecordedKey) {
         guard recording.kind == .key, recording.isValid, KeyModifier(recording.code) == nil else { return nil }
         keyCode = recording.code
-        modifiers = recording.flags & Self.modifierMask.rawValue
+        modifiers = Self.normalizedModifiers(recording.flags, for: recording.code)
         keyLabel = recording.label
     }
 
     var isValid: Bool {
-        guard modifiers & ~Self.modifierMask.rawValue == 0, KeyModifier(keyCode) == nil else { return false }
+        guard modifiers == Self.normalizedModifiers(modifiers, for: keyCode),
+              KeyModifier(keyCode) == nil else { return false }
         return RecordedKey(kind: .key, code: keyCode, flags: modifiers, label: keyLabel).isValid
     }
 
@@ -50,6 +52,12 @@ public struct WheelHotkey: Codable, Equatable {
 
     public func matches(keyCode: CGKeyCode, flags: UInt64) -> Bool {
         signature == Signature(keyCode: keyCode, flags: flags)
+    }
+
+    private static func normalizedModifiers(_ flags: UInt64, for keyCode: CGKeyCode) -> UInt64 {
+        var mask = modifierMask
+        if KeyModifier.functionFlagIsIntrinsic(for: keyCode) { mask.remove(.maskSecondaryFn) }
+        return flags & mask.rawValue
     }
 
     func heldModifierFlags(atActivation flags: UInt64) -> UInt64 {

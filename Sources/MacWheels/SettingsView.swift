@@ -77,12 +77,18 @@ struct SettingsView: View {
                 Label(model.statusLabel, systemImage: model.statusLabel == "Ready" ? "checkmark.circle" : "circle.dotted")
                     .foregroundStyle(.secondary)
                 Spacer()
-                if model.loadError != nil {
+                if model.loadError != nil || editor.hasSaveConflict {
                     Button("Reload Settings") {
-                        model.reloadSettings()
-                        if model.loadError == nil {
-                            editor.replaceDraft(with: model.settings)
+                        if editor.hasSaveConflict && editor.draft != model.settings {
+                            editor.isConfirmingReload = true
+                        } else {
+                            reload()
                         }
+                    }
+                    .confirmationDialog("Replace unsaved edits?", isPresented: $editor.isConfirmingReload) {
+                        Button("Reload Settings", role: .destructive, action: reload)
+                    } message: {
+                        Text("Reloading will replace the edits in this window with the settings saved on disk.")
                     }
                 } else {
                     Button("Revert") {
@@ -96,7 +102,7 @@ struct SettingsView: View {
             }
             .padding(16)
 
-            if let message = model.loadError ?? editor.errorMessage {
+            if let message = model.loadError ?? editor.saveConflict?.localizedDescription ?? editor.errorMessage {
                 Text(message)
                     .foregroundStyle(Color(nsColor: .systemRed))
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -129,8 +135,16 @@ struct SettingsView: View {
             try model.save(editor.draft)
             editor.errorMessage = nil
         } catch {
-            editor.errorMessage = error.localizedDescription
+            editor.saveConflict = error as? SettingsStore.SaveConflict
+            editor.errorMessage = editor.hasSaveConflict ? nil : error.localizedDescription
         }
+    }
+
+    private func reload() {
+        model.reloadSettings()
+        guard model.loadError == nil else { return }
+        editor.replaceDraft(with: model.settings)
+        editor.saveConflict = nil
     }
 }
 
@@ -280,7 +294,11 @@ private final class SettingsEditor: ObservableObject {
     @Published var isConfirmingDeletion = false
     @Published var permissionToReset: AppPermission?
     @Published var isConfirmingReset = false
+    @Published var saveConflict: SettingsStore.SaveConflict?
+    @Published var isConfirmingReload = false
     @Published var errorMessage: String?
+
+    var hasSaveConflict: Bool { saveConflict != nil }
 
     init(settings: MacWheelsCore.Settings) {
         draft = settings

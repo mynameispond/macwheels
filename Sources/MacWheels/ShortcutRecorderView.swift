@@ -11,6 +11,13 @@ struct ShortcutRecorderView: View {
     @StateObject private var capture: KeyboardCapture
     @Environment(\.dismiss) private var dismiss
 
+    private var recordedLabel: String {
+        if singleChord, let key = capture.keys.first, let hotkey = WheelHotkey(recording: key) {
+            return hotkey.label
+        }
+        return capture.keys.map(\.displayName).joined(separator: ", ")
+    }
+
     init(title: String, singleChord: Bool = false, accept: @escaping ([RecordedKey]) -> Void) {
         self.title = title
         self.singleChord = singleChord
@@ -23,13 +30,13 @@ struct ShortcutRecorderView: View {
             Text("Record \(title) shortcut")
                 .font(.headline)
             Text(singleChord
-                 ? "Hold any modifiers and press one key, then click Use Shortcut."
-                 : "Press the keys in order, then click Use Sequence. Up to \(RecordedKey.limit) keys can be recorded.")
+                 ? "Hold any modifiers and press one key."
+                 : "Press the keys in order. Up to \(RecordedKey.limit) keys can be recorded.")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
             ScrollView {
-                Text(capture.keys.isEmpty ? "Waiting for keys…" : capture.keys.map(\.displayName).joined(separator: ", "))
+                Text(capture.keys.isEmpty ? "Waiting for keys…" : recordedLabel)
                     .font(.system(.body, design: .monospaced))
                     .foregroundStyle(capture.keys.isEmpty ? .secondary : .primary)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -38,7 +45,11 @@ struct ShortcutRecorderView: View {
             .frame(height: 72)
             .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
             .accessibilityLabel(singleChord ? "Recorded wheel shortcut" : "Recorded sequence")
-            .accessibilityValue(capture.keys.map(\.displayName).joined(separator: ", "))
+            .accessibilityValue(recordedLabel)
+
+            Text("Press Control-Return to use the recording or Control-Esc to cancel.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
 
             HStack {
                 Button("Clear", action: capture.clear)
@@ -46,7 +57,7 @@ struct ShortcutRecorderView: View {
                 Spacer()
                 Button("Cancel") { dismiss() }
                 Button(singleChord ? "Use Shortcut" : "Use Sequence") {
-                    accept(capture.keys)
+                    accept(capture.finish())
                     dismiss()
                 }
                 .buttonStyle(.borderedProminent)
@@ -56,8 +67,13 @@ struct ShortcutRecorderView: View {
         .padding(20)
         .frame(width: 460)
         .background {
-            RecordingWindowReader(resolve: capture.observe)
-                .accessibilityHidden(true)
+            RecordingWindowReader { window in
+                capture.observe(window) { [accept, dismiss] command in
+                    if case .use(let keys) = command { accept(keys) }
+                    dismiss()
+                }
+            }
+            .accessibilityHidden(true)
         }
         .onDisappear { capture.observe(nil) }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { note in
@@ -95,6 +111,11 @@ private struct RecordingWindowReader: NSViewRepresentable {
 
 @MainActor
 final class KeyboardCapture: ObservableObject {
+    enum Command {
+        case use([RecordedKey])
+        case cancel
+    }
+
     private static weak var recordingWindow: NSWindow?
 
     static var isRecording: Bool {
@@ -112,7 +133,7 @@ final class KeyboardCapture: ObservableObject {
         self.singleChord = singleChord
     }
 
-    func observe(_ window: NSWindow?) {
+    func observe(_ window: NSWindow?, onCommand: @escaping (Command) -> Void = { _ in }) {
         if let previous = self.window, previous === Self.recordingWindow {
             Self.recordingWindow = nil
         }
@@ -121,19 +142,19 @@ final class KeyboardCapture: ObservableObject {
             self.token = nil
         }
         self.window = window
-        recorder.cancelPendingModifiers()
+        _ = finish()
         guard let window else { return }
         Self.recordingWindow = window
 
         token = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged, .systemDefined]) { [weak self] event in
             nonisolated(unsafe) let event = event
-            let consumed = MainActor.assumeIsolated { self?.capture(event) ?? false }
+            let consumed = MainActor.assumeIsolated { self?.capture(event, onCommand: onCommand) ?? false }
             return consumed ? nil : event
         }
     }
 
     func windowResigned(_ window: NSWindow) {
-        if window === self.window { recorder.cancelPendingModifiers() }
+        if window === self.window { _ = finish() }
     }
 
     func clear() {
@@ -141,11 +162,28 @@ final class KeyboardCapture: ObservableObject {
         keys = []
     }
 
-    private func capture(_ event: NSEvent) -> Bool {
+    func finish() -> [RecordedKey] {
+        recorder.finish()
+    }
+
+    private func capture(_ event: NSEvent, onCommand: (Command) -> Void) -> Bool {
         guard let window, NSApp.isActive, NSApp.keyWindow === window,
               event.window == nil || event.window === window else { return false }
 
         if event.cgEvent?.getIntegerValueField(.eventSourceUserData) == ActionPerformer.keyboardEventTag {
+            return true
+        }
+        if event.type == .keyDown,
+           event.modifierFlags.intersection([.control, .command, .option, .shift, .function]) == .control,
+           [kVK_Return, kVK_Escape].contains(Int(event.keyCode)) {
+            if !event.isARepeat {
+                if event.keyCode == kVK_Escape {
+                    onCommand(.cancel)
+                } else {
+                    let finished = recorder.finishConfirmingWithControl()
+                    if !finished.isEmpty { onCommand(.use(finished)) }
+                }
+            }
             return true
         }
         let flags = UInt64(event.modifierFlags.rawValue)

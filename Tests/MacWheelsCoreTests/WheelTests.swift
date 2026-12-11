@@ -52,12 +52,35 @@ struct WheelTests {
         let wheelPress = router.press(.five, at: layout.center, layout: layout, wheel: back)
         let directPress = router.press(.four, action: command)
         #expect(directPress && wheelPress)
+        _ = router.preparePresentation { _ in true }
         router.move(to: top)
         let directRelease = router.release(.four, at: right)
         #expect(directRelease.action == command)
         #expect(router.presentation?.selected == .up)
         let wheelRelease = router.release(.five, at: top)
         #expect(wheelRelease.action == Action(preset: .back))
+    }
+
+    @Test func cancellingAKeyboardWheelKeepsItsKeyPairAndPendingMouseAction() throws {
+        var router = WheelRouter()
+        let key: CGKeyCode = 0
+        let shortcut = try #require(WheelHotkey(recording: .init(kind: .key, code: key, flags: 0, label: "A")))
+        var wheel = back
+        wheel.keyboardShortcut = shortcut
+        let command = Action(preset: .copy)
+        let keyboardPress = router.press(wheel, at: layout.center, layout: layout, activationFlags: 0)
+        let mousePress = router.press(.four, action: command)
+        #expect(keyboardPress && mousePress)
+        _ = router.preparePresentation { _ in true }
+        router.move(to: top)
+        #expect(router.presentation?.selected == .up)
+
+        router.cancelKeyboardSession()
+
+        let keyboardRelease = router.releaseKey(key, at: top)
+        let mouseRelease = router.release(.four, at: top)
+        #expect(keyboardRelease == .init(consumed: true, action: nil))
+        #expect(mouseRelease == .init(consumed: true, action: command))
     }
 
     @Test func hitsAllEightSlotsClockwiseFromTheTop() {
@@ -100,6 +123,7 @@ struct WheelTests {
         let wheel = Wheel(name: "Browser", actions: [.up: .init(preset: .back), .right: .init(preset: .forward)])
         let pressed = router.press(.four, at: layout.center, layout: layout, wheel: wheel)
         #expect(pressed)
+        _ = router.preparePresentation { _ in true }
         router.move(to: top)
         #expect(router.presentation?.selected == .up)
         router.move(to: right)
@@ -115,11 +139,45 @@ struct WheelTests {
         var router = WheelRouter()
         let pressed = router.press(.four, at: top, layout: layout, wheel: back)
         #expect(pressed)
+        _ = router.preparePresentation { _ in false }
         #expect(router.presentation?.selected == nil)
         let jitter = CGPoint(x: 601, y: 301)
         router.move(to: jitter)
         #expect(router.presentation?.selected == nil)
         let released = router.release(.four, at: jitter)
+        #expect(released == .init(consumed: true, action: nil))
+    }
+
+    @Test func releaseOutsideTheVisibleWheelCancelsDuringOpening() {
+        var router = WheelRouter()
+        _ = router.press(.four, at: layout.center, layout: layout, wheel: back)
+        _ = router.preparePresentation { _ in true }
+        router.updateScale(0.7)
+        router.move(to: top)
+        #expect(router.presentation?.selected == nil)
+        let released = router.release(.four, at: top)
+        #expect(released == .init(consumed: true, action: nil))
+    }
+
+    @Test func selectionFollowsTheVisibleWheelEvenWhenThePointerStopsMoving() {
+        var router = WheelRouter()
+        let point = CGPoint(x: 600, y: 235)
+        _ = router.press(.four, at: layout.center, layout: layout, wheel: back)
+        _ = router.preparePresentation { _ in true }
+        router.move(to: point)
+        #expect(router.presentation?.selected == nil)
+        router.updateScale(1.1)
+        #expect(router.presentation?.selected == .up)
+        let released = router.release(.four, at: point)
+        #expect(released == .init(consumed: true, action: .init(preset: .back)))
+    }
+
+    @Test(arguments: [false, true])
+    func releasingBeforeTheFirstVisibleFrameDoesNotRunACommand(_ prepared: Bool) {
+        var router = WheelRouter()
+        _ = router.press(.four, at: layout.center, layout: layout, wheel: back)
+        if prepared { _ = router.preparePresentation(initialScale: 0) { _ in true } }
+        let released = router.release(.four, at: top)
         #expect(released == .init(consumed: true, action: nil))
     }
 
@@ -173,6 +231,7 @@ struct WheelTests {
         for point in [right, layout.center, CGPoint(x: 600, y: 249)] {
             var router = WheelRouter()
             _ = router.press(.four, at: layout.center, layout: layout, wheel: back)
+            _ = router.preparePresentation { _ in true }
             router.move(to: top)
             #expect(router.presentation?.selected == .up)
             router.move(to: point)
@@ -186,6 +245,7 @@ struct WheelTests {
         var router = WheelRouter()
         let firstPress = router.press(.four, at: layout.center, layout: layout, wheel: back)
         #expect(firstPress)
+        _ = router.preparePresentation { _ in true }
         let secondPress = router.press(.five, at: top, layout: layout, wheel: paste)
         #expect(secondPress)
         let secondRelease = router.release(.five, at: top)
@@ -194,6 +254,7 @@ struct WheelTests {
         let firstRelease = router.release(.four, at: top)
         #expect(firstRelease.action == Action(preset: .back))
         _ = router.press(.five, at: layout.center, layout: layout, wheel: paste)
+        _ = router.preparePresentation { _ in true }
         let nextRelease = router.release(.five, at: top)
         #expect(nextRelease.action == Action(preset: .paste))
     }
@@ -225,6 +286,7 @@ struct WheelTests {
         #expect(!router.isCaptured(.four))
         #expect(router.isCaptured(.five))
         _ = router.press(.four, at: layout.center, layout: layout, wheel: back)
+        _ = router.preparePresentation { _ in true }
         let newRelease = router.release(.four, at: top)
         #expect(newRelease.action == Action(preset: .back))
         let secondRelease = router.release(.five, at: top)

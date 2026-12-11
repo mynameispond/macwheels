@@ -26,6 +26,7 @@ struct WheelHotkeyTests {
             let wheel = makeWheel()
             let pressed = router.press(wheel, at: origin, layout: layout, activationFlags: flags.rawValue)
             #expect(pressed)
+            _ = router.preparePresentation { _ in true }
             let action = router.flagsChanged(stillHeld.rawValue, at: target)
             #expect(action == .init(preset: .forward))
             #expect(router.presentation == nil)
@@ -41,6 +42,7 @@ struct WheelHotkeyTests {
         var router = WheelRouter()
         let wheel = makeWheel()
         _ = router.press(wheel, at: origin, layout: layout, activationFlags: flags.rawValue | left)
+        _ = router.preparePresentation { _ in true }
         let extraCommand = router.flagsChanged(flags.rawValue | left | right, at: target)
         #expect(extraCommand == nil)
         let buttonUp = router.flagsChanged(flags.rawValue | right, at: target)
@@ -51,6 +53,7 @@ struct WheelHotkeyTests {
         var router = WheelRouter()
         let wheel = makeWheel()
         _ = router.press(wheel, at: origin, layout: layout, activationFlags: flags.rawValue)
+        _ = router.preparePresentation { _ in true }
         router.move(to: target)
         let unrelatedModifier = router.flagsChanged(flags.union(.maskShift).rawValue, at: origin)
         #expect(unrelatedModifier == nil)
@@ -64,6 +67,7 @@ struct WheelHotkeyTests {
         var router = WheelRouter()
         let wheel = makeWheel()
         _ = router.press(.four, at: origin, layout: layout, wheel: wheel)
+        _ = router.preparePresentation { _ in true }
         _ = router.press(wheel, at: origin, layout: layout, activationFlags: flags.rawValue)
         let keyUp = router.releaseKey(hotkey.keyCode, at: target)
         #expect(keyUp == .init(consumed: true, action: nil))
@@ -72,6 +76,7 @@ struct WheelHotkeyTests {
         #expect(mouseUp.action == .init(preset: .forward))
 
         _ = router.press(wheel, at: origin, layout: layout, activationFlags: flags.rawValue)
+        _ = router.preparePresentation { _ in true }
         _ = router.press(.four, at: origin, layout: layout, wheel: wheel)
         let secondMouseUp = router.release(.four, at: target)
         #expect(secondMouseUp == .init(consumed: true, action: nil))
@@ -92,13 +97,46 @@ struct WheelHotkeyTests {
         #expect(throws: (any Error).self) { try settings.validate() }
     }
 
-    @Test func functionKeyDoesNotRequireHoldingFn() {
+    @Test(arguments: [kVK_F19, kVK_LeftArrow, kVK_ForwardDelete])
+    func specialKeyDoesNotRequireHoldingFn(_ code: Int) {
         let recording = RecordedKey(
-            kind: .key, code: UInt16(kVK_F19), flags: CGEventFlags.maskSecondaryFn.rawValue, label: "F19"
+            kind: .key, code: UInt16(code), flags: CGEventFlags.maskSecondaryFn.rawValue, label: "Special key"
         )
         let trigger = WheelHotkey(recording: recording)
-        #expect(trigger?.label == "F19")
-        #expect(trigger?.matches(keyCode: UInt16(kVK_F19), flags: 0) == true)
+        #expect(trigger?.label == "Special key")
+        #expect(trigger?.matches(keyCode: UInt16(code), flags: 0) == true)
+    }
+
+    @Test func fnWithATypingKeySurvivesSaveAndDoesNotMatchTheBareKey() throws {
+        let key = UInt16(kVK_ANSI_A)
+        let fn = CGEventFlags.maskSecondaryFn.rawValue
+        var settings = Settings()
+        settings.wheels[0].keyboardShortcut = WheelHotkey(
+            recording: .init(kind: .key, code: key, flags: fn, label: "A")
+        )
+        let restored = try JSONDecoder().decode(Settings.self, from: JSONEncoder().encode(settings))
+        try restored.validate()
+
+        #expect(restored.wheels[0].keyboardShortcut?.label == "Fn+A")
+        #expect(restored.keyboardWheels()[.init(keyCode: key, flags: fn)]?.id == settings.wheels[0].id)
+        #expect(restored.keyboardWheels()[.init(keyCode: key, flags: 0)] == nil)
+    }
+
+    @Test func releasingFnFinishesTheWheelAndConsumesTheRemainingKeyUp() throws {
+        let key = UInt16(kVK_ANSI_Z)
+        let ctrl = CGEventFlags.maskControl.rawValue
+        let flags = ctrl | CGEventFlags.maskSecondaryFn.rawValue
+        let hotkey = try #require(WheelHotkey(recording: .init(kind: .key, code: key, flags: flags, label: "Z")))
+        #expect(!hotkey.matches(keyCode: key, flags: ctrl))
+
+        let wheel = Wheel(name: "Fn wheel", keyboardShortcut: hotkey, actions: actions)
+        var router = WheelRouter()
+        _ = router.press(wheel, at: origin, layout: layout, activationFlags: flags)
+        _ = router.preparePresentation { _ in true }
+        let action = router.flagsChanged(ctrl, at: target)
+        #expect(action == .init(preset: .forward))
+        let release = router.releaseKey(key, at: target)
+        #expect(release == .init(consumed: true, action: nil))
     }
 
     @Test func customPresentationRoundTripsAndLegacyFieldsMayBeMissing() throws {

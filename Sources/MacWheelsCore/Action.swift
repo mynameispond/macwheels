@@ -1,5 +1,6 @@
 import Carbon.HIToolbox
 import CoreGraphics
+import Darwin
 import Foundation
 import IOKit.hidsystem
 
@@ -196,13 +197,18 @@ public struct Action: Codable, Equatable {
     }
 
     public func execution() throws -> Execution {
+        try execution(allowInvalidWebsiteTarget: false)
+    }
+
+    func execution(allowInvalidWebsiteTarget: Bool) throws -> Execution {
         switch preset.definition.command {
         case .builtIn(let execution):
             return execution
         case .custom:
             try validateAppearance(name: customName, icon: customIcon)
             if let recordedKeys {
-                guard (1...RecordedKey.limit).contains(recordedKeys.count), recordedKeys.allSatisfy(\.isValid) else {
+                guard (1...RecordedKey.limit).contains(recordedKeys.count), recordedKeys.allSatisfy(\.isValid),
+                      recordedKeys.reduce(0, { $0 + $1.stepCount }) <= RecordedKey.limit else {
                     throw ValidationError.recordedKeys
                 }
                 return .recordedKeys(recordedKeys)
@@ -227,20 +233,87 @@ public struct Action: Codable, Equatable {
                   let url = components.url else {
                 throw ValidationError.website
             }
+            if !allowInvalidWebsiteTarget {
+                guard Self.isValidWebsiteHost(host, encodedHost: components.percentEncodedHost) else {
+                    throw ValidationError.websiteHost
+                }
+                if components.rangeOfPort != nil {
+                    guard let port = components.port, (0...65_535).contains(port) else {
+                        throw ValidationError.websitePort
+                    }
+                }
+            }
             return .open(url)
         }
     }
 
+    private static let forbiddenHostCharacters = CharacterSet(charactersIn: "#%/:<>?@[\\]^|")
+
+    private static func isValidWebsiteHost(_ host: String, encodedHost: String?) -> Bool {
+        guard !host.unicodeScalars.contains(where: { $0.value <= 0x20 || $0.value == 0x7F }) else { return false }
+        if host.hasPrefix("["), host.hasSuffix("]") {
+            guard encodedHost == host else { return false }
+            var address = in6_addr()
+            return inet_pton(AF_INET6, String(host.dropFirst().dropLast()), &address) == 1
+        }
+        guard !host.unicodeScalars.contains(where: forbiddenHostCharacters.contains) else { return false }
+
+        // Reassign the decoded host so percent-escaped Unicode gets the same IDNA validation as ordinary input.
+        var authority = URLComponents()
+        authority.scheme = "https"
+        authority.host = host
+        guard let normalized = authority.url?.host(),
+              !normalized.unicodeScalars.contains(where: forbiddenHostCharacters.contains) else { return false }
+
+        let domain = normalized.hasSuffix(".") ? normalized.dropLast() : normalized[...]
+        let labels = domain.split(separator: ".", omittingEmptySubsequences: false)
+        guard let last = labels.last, labels.allSatisfy({ !$0.isEmpty }) else { return false }
+        let decimal = last.utf8.allSatisfy { (48...57).contains($0) }
+        let lowercased = last.lowercased()
+        let hexadecimal = lowercased.hasPrefix("0x") && lowercased.utf8.dropFirst(2).allSatisfy {
+            (48...57).contains($0) || (97...102).contains($0)
+        }
+        // Browsers parse domains ending in a number as IPv4 addresses.
+        guard decimal || hexadecimal else {
+            // The DNS wire format uses two more bytes than the name without its trailing dot.
+            return domain.utf8.count <= 253 && labels.allSatisfy { $0.utf8.count <= 63 }
+        }
+        guard (1...4).contains(labels.count),
+              labels.dropLast().allSatisfy({ ipv4Number($0).map { $0 <= 255 } ?? false }),
+              let lastNumber = ipv4Number(last) else { return false }
+        return lastNumber <= UInt32.max >> ((labels.count - 1) * 8)
+    }
+
+    private static func ipv4Number(_ label: Substring) -> UInt32? {
+        guard let first = label.utf8.first, (48...57).contains(first) else { return nil }
+        let digits: Substring
+        let radix: Int
+        if label.lowercased().hasPrefix("0x") {
+            digits = label.dropFirst(2)
+            radix = 16
+        } else if label.count > 1, label.hasPrefix("0") {
+            digits = label.dropFirst()
+            radix = 8
+        } else {
+            digits = label
+            radix = 10
+        }
+        guard digits.first != "+", digits.first != "-" else { return nil }
+        return digits.isEmpty ? 0 : UInt32(digits, radix: radix)
+    }
+
     private func localPath() throws -> String {
         guard let target, target.hasPrefix("/"), target.utf8.count <= 4096,
-              !target.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
+              !target.unicodeScalars.contains(where: {
+                  !(0x200C...0x200D).contains($0.value) && CharacterSet.controlCharacters.contains($0)
+              }) else {
             throw preset == .openApp ? ValidationError.application : ValidationError.file
         }
         return target
     }
 
     private enum ValidationError: LocalizedError {
-        case application, file, website, recordedKeys, appearance
+        case application, file, website, websiteHost, websitePort, recordedKeys, appearance
 
         var errorDescription: String? {
             switch self {
@@ -249,6 +322,8 @@ public struct Action: Codable, Equatable {
             case .application: "Choose a macOS application."
             case .file: "Choose a local file."
             case .website: "Enter a complete website URL beginning with https:// or http://."
+            case .websiteHost: "Enter a valid hostname or IP address in the website URL."
+            case .websitePort: "Enter a website port between 0 and 65535."
             }
         }
     }

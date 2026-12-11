@@ -47,9 +47,28 @@ struct ActionCatalogTests {
     }
 
     @Test(arguments: ["file:///tmp/test", "javascript:alert(1)", "/relative", "https:///no-host",
-                      "https://user:pass@example.com", "https://example.com/a b", "https://example.com/\n"])
+                      "https://user:pass@example.com", "https://example.com/a b", "https://example.com/\n",
+                      "https://127.0.0.1:65536/", "https://example.com:999999999999999999999999/",
+                      "https://[invalid]/", "https://127.0.0.999/", "https://example.com%3A65536/",
+                      "https://foo%2Fbar/", "https://good.example%00.bad.example/", "https://example.123/",
+                      "https://%5B%3A%3A1%5D/", "https://foo%EF%BC%8Fbar/", "https://%C2%A0a.example/",
+                      "https://4294967296/", "https://0x10000000000000000/", "https://1.16777216/",
+                      "https://127.0.0.%EF%BC%99%EF%BC%99%EF%BC%99/"])
     func rejectsInvalidWebsite(_ website: String) {
         #expect(throws: (any Error).self) { try Action(preset: .openWebsite, target: website).execution() }
+    }
+
+    @Test func acceptsExplicitWebsitePortsAtTheBoundaries() throws {
+        for target in ["http://example.com:0/", "https://[::1]:65535/"] {
+            #expect(try Action(preset: .openWebsite, target: target).execution() == .open(URL(string: target)!))
+        }
+    }
+
+    @Test(arguments: ["https://localhost:8080/", "https://127.0.0.1/", "https://0177.1/", "https://0x/",
+                      "https://[::ffff:192.0.2.1]:8443/", "https://faß.de/", "https://%C3%A9.example/",
+                      "https://4294967295/", "https://1.16777215/"])
+    func acceptsLocalIPAddressAndInternationalWebsiteHosts(_ target: String) throws {
+        #expect(try Action(preset: .openWebsite, target: target).execution() == .open(URL(string: target)!))
     }
 
     @Test func checksLocalPathAndApplicationExtension() throws {

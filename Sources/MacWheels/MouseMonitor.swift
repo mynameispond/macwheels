@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import CoreGraphics
 import MacWheelsCore
 
@@ -17,6 +18,21 @@ final class MouseMonitor {
     private var settings: Settings?
     private var keyboardWheels: [WheelHotkey.Signature: Wheel] = [:]
     private var paused = false
+    private var isShowingOpenError = false
+    private var isHandlingDialogInput: Bool { isShowingOpenError || KeyboardCapture.isRecording }
+    private var isEditingText: Bool {
+        NSApp.isActive && (NSApp.keyWindow?.firstResponder as? NSTextView)?.isEditable == true
+    }
+
+    private func isWindowCommand(_ key: CGKeyCode, flags: UInt64) -> Bool {
+        guard NSApp.isActive, NSApp.keyWindow != nil else { return false }
+        let modifiers: CGEventFlags = [.maskCommand, .maskControl, .maskAlternate, .maskShift, .maskSecondaryFn]
+        let pressedModifiers = CGEventFlags(rawValue: flags).intersection(modifiers)
+        if Int(key) == kVK_Tab {
+            return pressedModifiers.isEmpty || pressedModifiers == .maskShift
+        }
+        return pressedModifiers.isEmpty && [kVK_Return, kVK_ANSI_KeypadEnter, kVK_Escape, kVK_Space].contains(Int(key))
+    }
 
     private(set) var canListen = false
     private(set) var canPost = false
@@ -57,6 +73,14 @@ final class MouseMonitor {
     func cancelWheel() {
         actionGeneration &+= 1
         router.cancel()
+        panel?.clearPointer()
+        scheduleRender()
+    }
+
+    func cancelKeyboardWheelForWindowInput() {
+        guard let activation = router.keyboardActivation,
+              isEditingText || isWindowCommand(activation.key, flags: activation.flags) else { return }
+        router.cancelKeyboardSession()
         panel?.clearPointer()
         scheduleRender()
     }
@@ -114,7 +138,11 @@ final class MouseMonitor {
     }
 
     private func consumes(_ type: CGEventType, _ event: CGEvent) -> Bool {
-        if router.isInteracting, KeyboardCapture.isRecording { cancelWheel() }
+        if router.isInteracting, isHandlingDialogInput {
+            cancelWheel()
+        } else {
+            cancelKeyboardWheelForWindowInput()
+        }
 
         switch type {
         case .tapDisabledByTimeout, .tapDisabledByUserInput:
@@ -139,7 +167,7 @@ final class MouseMonitor {
 
         switch type {
         case .otherMouseDown:
-            guard !paused, let settings, !KeyboardCapture.isRecording,
+            guard !paused, let settings, !isHandlingDialogInput,
                   CGPreflightListenEventAccess(), CGPreflightPostEventAccess() else {
                 return router.isCaptured(button)
             }
@@ -191,7 +219,8 @@ final class MouseMonitor {
             if router.isKeyCaptured(key) { return true }
             let signature = WheelHotkey.Signature(keyCode: key, flags: flags)
             guard !paused, let wheel = keyboardWheels[signature],
-                  event.getIntegerValueField(.keyboardEventAutorepeat) == 0, !KeyboardCapture.isRecording,
+                  event.getIntegerValueField(.keyboardEventAutorepeat) == 0, !isHandlingDialogInput, !isEditingText,
+                  !isWindowCommand(key, flags: flags),
                   CGPreflightListenEventAccess(), CGPreflightPostEventAccess(),
                   let point = CGEvent(source: nil)?.location else { return false }
             let consumed = router.press(wheel, at: point, layout: layout(at: point), activationFlags: flags)
@@ -221,10 +250,18 @@ final class MouseMonitor {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             renderQueued = false
-            let presentation = router.preparePresentation { CGWarpMouseCursorPosition($0) == .success }
+            let startsSession = router.needsPresentation
+            let presentation = router.preparePresentation(initialScale: 0) { CGWarpMouseCursorPosition($0) == .success }
             if let presentation {
-                if panel == nil { panel = WheelPanel() }
-                panel?.present(presentation)
+                if panel == nil {
+                    panel = WheelPanel { [weak self] scale in
+                        guard let self else { return }
+                        let selected = router.presentation?.selected
+                        router.updateScale(scale)
+                        if selected != router.presentation?.selected { scheduleRender() }
+                    }
+                }
+                panel?.present(presentation, startsSession: startsSession)
             } else {
                 panel?.dismiss()
             }
@@ -235,12 +272,40 @@ final class MouseMonitor {
         let generation = actionGeneration
         let target = NSWorkspace.shared.frontmostApplication?.processIdentifier
         DispatchQueue.main.async { [weak self] in
-            guard let self, generation == self.actionGeneration, !KeyboardCapture.isRecording,
+            guard let self, generation == self.actionGeneration, !isHandlingDialogInput,
                   CGPreflightListenEventAccess(), CGPreflightPostEventAccess(),
-                  let target, NSWorkspace.shared.frontmostApplication?.processIdentifier == target,
-                  let execution = try? action.execution() else { return }
+                  let target, NSWorkspace.shared.frontmostApplication?.processIdentifier == target else { return }
 
-            ActionPerformer.run(execution, at: location, appPID: target)
+            do {
+                let execution = try action.execution()
+                ActionPerformer.run(execution, at: location, appPID: target) { [weak self] url, error in
+                    let name: String
+                    if url.isFileURL {
+                        name = url.pathExtension.lowercased() == "app"
+                            ? url.deletingPathExtension().lastPathComponent : url.lastPathComponent
+                    } else {
+                        name = url.host ?? "website"
+                    }
+                    self?.showOpenError(for: name, error: error)
+                }
+            } catch {
+                if action.preset == .openWebsite { showOpenError(for: "website", error: error) }
+            }
         }
+    }
+
+    private func showOpenError(for name: String, error: any Error) {
+        guard !isShowingOpenError else { return }
+        isShowingOpenError = true
+        defer { isShowingOpenError = false }
+
+        cancelWheel()
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Couldn’t open \(name)"
+        alert.informativeText = "\(error.localizedDescription)\n\nCheck the target in Settings and try again."
+        alert.addButton(withTitle: "OK")
+        NSApp.activate()
+        alert.runModal()
     }
 }

@@ -68,10 +68,17 @@ public struct WheelLayout: Equatable {
     }
 
     public func slot(at point: CGPoint) -> WheelSlot? {
+        slot(at: point, scale: 1)
+    }
+
+    func slot(at point: CGPoint, scale: CGFloat) -> WheelSlot? {
+        guard scale > 0 else { return nil }
         let dx = point.x - center.x
         let dy = point.y - center.y
         let distanceSquared = dx * dx + dy * dy
-        guard distanceSquared >= innerRadius * innerRadius, distanceSquared <= radius * radius else {
+        let inner = innerRadius * scale
+        let outer = radius * scale
+        guard distanceSquared >= inner * inner, distanceSquared <= outer * outer else {
             return nil
         }
 
